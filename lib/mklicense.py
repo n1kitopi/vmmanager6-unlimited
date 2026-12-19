@@ -1,13 +1,13 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-Генератор локальной «вечной» лицензии VMmanager 6.
+Р“РµРЅРµСЂР°С‚РѕСЂ Р»РѕРєР°Р»СЊРЅРѕР№ В«РІРµС‡РЅРѕР№В» Р»РёС†РµРЅР·РёРё VMmanager 6.
 
-Пишет два файла в каталог лицензии:
+РџРёС€РµС‚ РґРІР° С„Р°Р№Р»Р° РІ РєР°С‚Р°Р»РѕРі Р»РёС†РµРЅР·РёРё:
 
-    license    — {"content": "<base64(JSON)>"}
-    sign_hash  — случайный блоб (подпись не проверяется после патча)
+    license    вЂ” {"content": "<base64(JSON)>"}
+    sign_hash  вЂ” СЃР»СѓС‡Р°Р№РЅС‹Р№ Р±Р»РѕР± (РїРѕРґРїРёСЃСЊ РЅРµ РїСЂРѕРІРµСЂСЏРµС‚СЃСЏ РїРѕСЃР»Рµ РїР°С‚С‡Р°)
 
-Значения лимитов совпадают с теми, что отдаёт пропатченный бинарь.
+Р—РЅР°С‡РµРЅРёСЏ Р»РёРјРёС‚РѕРІ СЃРѕРІРїР°РґР°СЋС‚ СЃ С‚РµРјРё, С‡С‚Рѕ РѕС‚РґР°С‘С‚ РїСЂРѕРїР°С‚С‡РµРЅРЅС‹Р№ Р±РёРЅР°СЂСЊ.
 """
 
 import argparse
@@ -66,7 +66,7 @@ def main():
         f.write(blob)
     with open(os.path.join(a.dir, "sign_hash"), "wb") as f:
         f.write(base64.b64encode(secrets.token_bytes(256)))
-    os.chmod(os.path.join(a.dir, "license"), 0o640)
+    os.chmod(os.path.join(a.dir, "license"), 0o644)
     print("license written to %s/license" % a.dir)
 
 
