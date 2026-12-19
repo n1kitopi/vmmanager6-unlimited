@@ -21,14 +21,14 @@
 ## Установка одной командой
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/install.sh -o /root/vmm6.sh
+curl -fsSL https://raw.githubusercontent.com/n1kitopi/vmmanager6-unlimited/main/install.sh -o /root/vmm6.sh
 bash /root/vmm6.sh
 ```
 
 или из клона:
 
 ```bash
-git clone git@github.com:<owner>/<repo>.git /root/vmm6 && cd /root/vmm6
+git clone https://github.com/n1kitopi/vmmanager6-unlimited.git /root/vmm6 && cd /root/vmm6
 ./install.sh
 ```
 
@@ -102,3 +102,7 @@ docs/how-it-works.md— разбор механизма
 ## Лицензия кода
 
 MIT (см. `LICENSE`).
+
+## Репозиторий
+
+https://github.com/n1kitopi/vmmanager6-unlimited
