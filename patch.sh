@@ -53,6 +53,18 @@ else
     docker restart "$cid" >/dev/null
 fi
 
+sleep 5
+if [ -z "$(docker ps -q --filter "id=$cid")" ]; then
+    info "back не поднялся без сервиса лицензий — возвращаю его и перезапускаю снова"
+    [ -n "$lic" ] && docker start "$lic" >/dev/null
+    sleep 3
+    if [ -n "$compose" ] && [ -f "$compose" ]; then
+        docker compose -f "$compose" restart back >/dev/null 2>&1 || docker restart "$cid" >/dev/null
+    else
+        docker restart "$cid" >/dev/null
+    fi
+fi
+
 info "жду подъёма API"
 for _ in $(seq 1 60); do
     if docker exec "$cid" sh -c 'command -v vm >/dev/null && vm license' >"$work/lic" 2>&1; then
