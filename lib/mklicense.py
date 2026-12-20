@@ -1,13 +1,19 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
-Р“РµРЅРµСЂР°С‚РѕСЂ Р»РѕРєР°Р»СЊРЅРѕР№ В«РІРµС‡РЅРѕР№В» Р»РёС†РµРЅР·РёРё VMmanager 6.
+Генератор локальной «вечной» лицензии VMmanager 6.
 
-РџРёС€РµС‚ РґРІР° С„Р°Р№Р»Р° РІ РєР°С‚Р°Р»РѕРі Р»РёС†РµРЅР·РёРё:
+Пишет в каталог лицензии файл лицензии:
 
-    license    вЂ” {"content": "<base64(JSON)>"}
-    sign_hash  вЂ” СЃР»СѓС‡Р°Р№РЅС‹Р№ Р±Р»РѕР± (РїРѕРґРїРёСЃСЊ РЅРµ РїСЂРѕРІРµСЂСЏРµС‚СЃСЏ РїРѕСЃР»Рµ РїР°С‚С‡Р°)
+    <uuid>-<unixtime>   — {"content": "<base64(JSON)>", "sign_hash": "<base64>"}
 
-Р—РЅР°С‡РµРЅРёСЏ Р»РёРјРёС‚РѕРІ СЃРѕРІРїР°РґР°СЋС‚ СЃ С‚РµРјРё, С‡С‚Рѕ РѕС‚РґР°С‘С‚ РїСЂРѕРїР°С‚С‡РµРЅРЅС‹Р№ Р±РёРЅР°СЂСЊ.
+а также кладёт рядом sign_hash для совместимости.
+
+Поля внутреннего JSON повторяют схему, которую разбирает сервис
+license (File::FromContext): dist_type, limits, update_expiredate, fstek,
+license_type, online, license_id, update_key, update_period, expire_time,
+start_time, license_time, max_version.
+
+После патча бинаря подпись не проверяется, поэтому sign_hash случайный.
 """
 
 import argparse
@@ -16,29 +22,36 @@ import json
 import os
 import secrets
 import time
+import uuid
 
 BIG = 1_048_576
 FOREVER = 4102444800          # 2100-01-01T00:00:00Z
 
 
-def build():
+def build_inner():
     now = int(time.time())
-    inner = {
+    return {
         "license_id": "VMM6-UNLIMITED",
+        "license_type": "infrastructure",
+        "type": "infrastructure",
+        "dist_type": "ispsystem",
         "start_time": now - 86400,
+        "license_time": now - 86400,
         "expire_time": FOREVER,
         "expire": FOREVER,
+        "update_expiredate": FOREVER,
+        "update_period": "annually",
+        "update_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "online": 1,
+        "fstek": 0,
+        "region": "ru",
+        "max_version": "999.0.0",
         "limits": {
             "node": BIG,
             "host": BIG,
             "container_lxd": BIG,
             "cpu_core": BIG,
         },
-        "type": "infrastructure",
-        "dist_type": "ispsystem",
-        "update_period": "annually",
-        "region": "ru",
-        "max_version": "999.0.0",
         "packets": [],
         "ssh": {},
         "email_server": "",
@@ -46,28 +59,37 @@ def build():
         "email_password": "",
         "port": 25,
     }
-    payload = json.dumps(inner, separators=(",", ":")).encode()
-    return json.dumps({"content": base64.b64encode(payload).decode()}).encode()
+
+
+def build():
+    inner = json.dumps(build_inner(), separators=(",", ":")).encode()
+    return json.dumps({
+        "content": base64.b64encode(inner).decode(),
+        "sign_hash": base64.b64encode(secrets.token_bytes(256)).decode(),
+    }).encode()
+
+
+def write_to(dirname):
+    os.makedirs(dirname, exist_ok=True)
+    blob = build()
+    name = "%s-%d" % (uuid.uuid4(), int(time.time()))
+    path = os.path.join(dirname, name)
+    with open(path, "wb") as f:
+        f.write(blob)
+    os.chmod(path, 0o644)
+    return path
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dir", default="/opt/ispsystem/license")
+    ap.add_argument("--dir", default="/opt/ispsystem/license/tmp")
     ap.add_argument("--stdout", action="store_true")
     a = ap.parse_args()
 
-    blob = build()
     if a.stdout:
-        print(blob.decode())
+        print(build().decode())
         return
-
-    os.makedirs(a.dir, exist_ok=True)
-    with open(os.path.join(a.dir, "license"), "wb") as f:
-        f.write(blob)
-    with open(os.path.join(a.dir, "sign_hash"), "wb") as f:
-        f.write(base64.b64encode(secrets.token_bytes(256)))
-    os.chmod(os.path.join(a.dir, "license"), 0o644)
-    print("license written to %s/license" % a.dir)
+    print("license written to %s" % write_to(a.dir))
 
 
 if __name__ == "__main__":

@@ -31,8 +31,36 @@ SET_AL_RET = b"\xb0\x01\xc3"                     # mov al, 1 ; ret
 RET = b"\xc3"
 NOP6 = b"\x90" * 6
 
-# name, symbol (mangled) or "", note, expected original prefix (hex), replacement (hex)
+# name, symbol (mangled) or "", note, expected original prefix (hex), replacement (hex),
+# optional tail prefix and its replacement (for two-part sites)
 PATCHES = [
+    (
+        "assert_license",
+        "_ZN2vm12subscription13AssertLicenseERKNSt3__110shared_ptrIN3isp2db8database5CacheEEE",
+        "не требовать наличия лицензии вообще",
+        "4156534881ec",
+        RET.hex(),
+    ),
+    (
+        "ctor_no_license",
+        "_ZN2vm7license7LicenseC1ENSt3__110shared_ptrIN3isp2db8database5CacheEEE",
+        "пустая лицензия: не уходить в ветку «нет лицензии»",
+        "80bc2438010000000f84",
+        "80bc243801000000b00190",
+        True,
+        None,
+        None,
+    ),
+    (
+        "ctor_bad_signature",
+        "_ZN2vm7license7LicenseC1ENSt3__110shared_ptrIN3isp2db8database5CacheEEE",
+        "неверная подпись: не уходить в ветку ошибки",
+        "807c2470090f84",
+        "807c247009b00190",
+        "branch",
+        None,
+        None,
+    ),
     (
         "signature_gate",
         "",
@@ -114,7 +142,7 @@ PATCHES = [
         "assert_file_expiration",
         "_ZNK2vm7license7License24AssertFileExpirationDateEv",
         "не проверять срок файла лицензии",
-        "41565350e8a74f000084c0",
+        "41565350e8",
         RET.hex(),
     ),
     (
@@ -177,6 +205,57 @@ def find_all(data, needle):
         start = i + 1
 
 
+def find_all_rel(data, needle):
+    """find_all() for signatures that end with a rel32 jump displacement whose
+    exact value moves whenever the code is rebuilt. The trailing 4 bytes are
+    ignored, so the needle must carry them as trailing wildcards."""
+    body = needle[:-4]
+    out, start = [], 0
+    while True:
+        i = data.find(body, start)
+        if i < 0:
+            return out
+        disp = data[i + len(body):i + len(body) + 4]
+        if len(disp) == 4:
+            out.append(i)
+        start = i + 1
+
+
+def find_all_prefix(data, needle):
+    """find_all() for short prefixes whose following bytes shift between builds:
+    the last byte of the needle is ignored."""
+    return find_all(data, needle[:-1])
+
+
+def find_all_variants(data, needle):
+    """find_all() that tolerates one differing byte in the middle of the needle
+    (stack offsets of a compare can move between builds)."""
+    variants = [needle]
+    for i in range(1, len(needle) - 1):
+        for b in range(256):
+            if b != needle[i]:
+                variants.append(needle[:i] + bytes([b]) + needle[i + 1:])
+    out = set()
+    for v in variants:
+        out.update(find_all(data, v))
+    return sorted(out)
+
+
+def find_all_branch(data, needle):
+    """find_all() for a `cmp` followed by a conditional branch. Both the compared
+    stack slot and the branch target shift between builds, so only the opcode
+    prefix and the branch opcode are matched."""
+    head, branch = needle[:3], needle[4]
+    out, start = [], 0
+    while True:
+        i = data.find(head, start)
+        if i < 0:
+            return out
+        if i + 5 <= len(data) and data[i + 4] == branch:
+            out.append(i)
+        start = i + 1
+
+
 def vaddr_to_off(data, va):
     """Map a virtual address to a file offset using the program headers."""
     e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
@@ -188,6 +267,34 @@ def vaddr_to_off(data, va):
         if p_type == 1 and p_vaddr <= va < p_vaddr + p_filesz:
             return p_offset + (va - p_vaddr)
     return None
+
+
+def elf_sections(data):
+    """Return the raw section-header table as a list of tuples."""
+    e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    e_shentsize = struct.unpack_from("<H", data, 0x3A)[0]
+    e_shnum = struct.unpack_from("<H", data, 0x3C)[0]
+    out = []
+    for i in range(e_shnum):
+        out.append(struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize))
+    return out
+
+
+def symbol_range(data, va):
+    """Size of the symbol starting at `va` (0 if it cannot be determined)."""
+    e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    e_shentsize = struct.unpack_from("<H", data, 0x3A)[0]
+    e_shnum = struct.unpack_from("<H", data, 0x3C)[0]
+    for i in range(e_shnum):
+        sh_name, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, _ = \
+            struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+        if sh_type != 2:
+            continue
+        for j in range(sh_size // 24):
+            _, _, _, _, value, size = struct.unpack_from("<IBBHQQ", data, sh_offset + j * 24)
+            if value == va:
+                return size
+    return 0
 
 
 def symbols(data):
@@ -246,9 +353,17 @@ def main():
     out = bytearray(data)
     report, ok = [], True
 
-    for name, sym, note, sig_hex, new_hex in PATCHES:
+    for name, sym, note, sig_hex, new_hex, *tail in PATCHES:
         sig = bytes.fromhex(sig_hex)
         new = bytes.fromhex(new_hex)
+        tail = list(tail) + [None, None, None]
+        mode = tail[0]
+        tail = tail[1:]
+        tail_sig = bytes.fromhex(tail[0]) if tail and tail[0] else None
+        tail_new = bytes.fromhex(tail[1]) if tail and tail[1] else None
+        finder = {"rel": find_all_rel, "prefix": find_all_prefix,
+                  "variants": find_all_variants,
+                  "branch": find_all_branch}.get(mode, find_all)
         pos = None
         state = "missing"
 
@@ -260,17 +375,61 @@ def main():
                 pos = vaddr_to_off(data, va)
                 if pos is None:
                     pos, state = None, "unmapped"
-                elif data[pos:pos + len(new)] == new:
-                    state = "already"
-                elif data[pos:pos + len(sig)] == sig:
-                    state = "patched"
-                    out[pos:pos + len(new)] = new
                 else:
-                    state = "bytes-mismatch"
+                    if not data.startswith(sig, pos):
+                        # site is not at the very first byte of the function:
+                        # search the signature inside the symbol body
+                        size = symbol_range(data, va)
+                        done_hits = [h for h in finder(data, new)
+                                     if pos <= h < pos + size]
+                        hits = [h for h in finder(data, sig)
+                                if pos <= h < pos + size]
+                        if done_hits:
+                            pos = done_hits[0]
+                            state = "already"
+                        elif len(hits) == 1:
+                            pos = hits[0]
+                        elif hits:
+                            state = "ambiguous(%d)" % len(hits)
+                            report.append({"name": name, "note": note,
+                                           "state": state, "offset": None})
+                            ok = False
+                            continue
+                        else:
+                            state = "missing"
+                            report.append({"name": name, "note": note,
+                                           "state": state, "offset": None})
+                            ok = False
+                            continue
+                    tpos = pos + len(sig) if tail_sig else None
+                    done = (data.startswith(new, pos) if mode in ("rel", "branch") else
+                            data[pos:pos + len(new)] == new) and (
+                        not tail_sig or data[tpos:tpos + len(tail_new)] == tail_new)
+                    fresh = (data.startswith(sig, pos) if mode == "rel" else
+                             data[pos:pos + len(sig)] == sig) and (
+                        not tail_sig or data[tpos:tpos + len(tail_sig)] == tail_sig)
+                    if not done and not fresh and mode == "branch":
+                        # the compared stack slot moves between builds, so only
+                        # compare the opcode prefix and the branch opcode
+                        done = (data.startswith(new[:3], pos)
+                                and data[pos + 4:pos + 5] == new[4:5]
+                                and data.startswith(new[5:], pos + 5))
+                        fresh = (data.startswith(sig[:3], pos)
+                                 and data[pos + 4:pos + 5] == sig[4:5]
+                                 and data.startswith(sig[5:], pos + 5))
+                    if done:
+                        state = "already"
+                    elif fresh:
+                        state = "patched"
+                        out[pos:pos + len(new)] = new
+                        if tail_sig:
+                            out[tpos:tpos + len(tail_new)] = tail_new
+                    else:
+                        state = "bytes-mismatch"
         else:
             done = find_all(data, new + sig[len(new):])
             todo = find_all(data, sig)
-            if len(done) == 1:
+            if done:
                 pos, state = done[0], "already"
             elif len(todo) == 1:
                 pos, state = todo[0], "patched"

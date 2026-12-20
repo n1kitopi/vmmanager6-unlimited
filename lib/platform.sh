@@ -30,7 +30,12 @@ container_by_service() {
 
 back_container() {
     local id svc
-    id="$(container_by_service back || true)"
+    # актуальная раскладка: сервис vm_back (бинар vm), реже back/back_v4
+    for svc in vm_back back; do
+        id="$(container_by_service "$svc" || true)"
+        [ -n "$id" ] && { echo "$id"; return 0; }
+    done
+    id="$(container_by_service back_v4 || true)"
     if [ -z "$id" ]; then
         for id in $(docker ps -q 2>/dev/null); do
             svc="$(service_of "$id")"
